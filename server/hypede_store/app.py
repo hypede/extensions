@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import re
 import secrets
 import unicodedata
@@ -77,7 +76,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         response.headers.setdefault("Cache-Control", "no-store")
         return response
 
-    # ------------------------------------------------------------ помощники
+    # Помощники
 
     def client(request: Request) -> str:
         forwarded = request.headers.get("x-forwarded-for", "")
@@ -166,7 +165,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
                 "author": {"handle": entry["handle"], "displayName": entry["display"],
                            "avatar": media_url("avatars", entry.get("avatar", ""))}}
 
-    # --------------------------------------------------------------- общее
+    # Общее
 
     @app.get("/api/info")
     def info(response: Response):
@@ -174,7 +173,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         return {"disclaimer": DISCLAIMER, "kinds": sorted(KINDS), "shellVersions": sorted(checks.SUPPORTED_SHELL),
                 "limits": {"extension": config.max_extension, "theme": config.max_theme, "image": config.max_image}}
 
-    # ------------------------------------------------------------- аккаунт
+    # Аккаунт
 
     @app.post("/api/auth/register")
     async def register(request: Request):
@@ -308,7 +307,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         return Response(data, media_type="image/png",
                         headers={"Cache-Control": "public, max-age=86400, s-maxage=31536000, immutable"})
 
-    # --------------------------------------------------------------- каталог
+    # Каталог
 
     @app.get("/api/items")
     def list_items(response: Response, kind: str = Query("extension"), q: str = Query("", max_length=80),
@@ -374,7 +373,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
             response.headers["Cache-Control"] = PUBLIC_CACHE
         return data
 
-    # ------------------------------------------------------------- загрузка
+    # Загрузка
 
     async def add_version(request, item, upload, accept_terms) -> dict:
         if accept_terms not in ("true", "1", "on", "yes"):
@@ -522,7 +521,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         items.sort(key=lambda i: -i["updated"])
         return {"items": items}
 
-    # ------------------------------------------------------------ модерация
+    # Модерация
 
     @app.get("/api/mod/queue")
     def queue(user=Depends(require_moderator)):
@@ -574,7 +573,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         repo.save_user(target)
         return {"banned": target["banned"]}
 
-    # ---------------------------------------------- антивирус из GitHub Actions
+    # Антивирус из GitHub Actions
     # На Vercel ClamAV не запустить, поэтому его запускает workflow
     # .github/workflows/antivirus.yml по расписанию: берёт версии без
     # проверки, сканирует и присылает итог. Доступ — по ключу

@@ -43,7 +43,7 @@ class Repo:
     def __init__(self, storage: Storage):
         self.s = storage
 
-    # ------------------------------------------------------------ аккаунты
+    # Аккаунты
 
     def user(self, uid: str):
         return self.s.get_json(f"users/{uid}.json") if uid and uid.isalnum() else None
@@ -82,7 +82,7 @@ class Repo:
         for item in self.items_of(user["id"]):
             self.refresh_catalog(item)
 
-    # --------------------------------------------------------------- работы
+    # Работы
 
     def item(self, iid: str):
         return self.s.get_json(f"items/{iid}.json") if iid and iid.isalnum() else None
@@ -136,7 +136,7 @@ class Repo:
         self.refresh_queue(item)
         self.s.delete(f"items/{item['id']}.json")
 
-    # ---------------------------------------------------- каталог и очередь
+    # Каталог и очередь
 
     @staticmethod
     def approved(item: dict):

@@ -116,7 +116,7 @@ function signedIn(data) {
   return data;
 }
 
-// ------------------------------------------------------------------ помощники
+// Помощники
 
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -214,7 +214,7 @@ function disclaimerBox() {
   return notice([h('strong', {}, T.disclaimerTitle + ': '), disclaimer[RU ? 'ru' : 'en']], 'warn');
 }
 
-// ------------------------------------------------------------------ шапка
+// Шапка
 
 function topbar() {
   const route = location.hash || '#/extensions';
@@ -231,7 +231,7 @@ function topbar() {
       h('a', { class: 'navlink', href: other + location.hash, hreflang: RU ? 'en' : 'ru' }, RU ? 'English' : 'Русский')));
 }
 
-// ------------------------------------------------------------------ каталог
+// Каталог
 
 async function browse(kind) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -352,7 +352,7 @@ async function userPage(handle) {
   }
 }
 
-// ------------------------------------------------------------------ аккаунт
+// Аккаунт
 
 function signInView() {
   const message = h('div');
@@ -467,7 +467,7 @@ function myWork(item) {
       } }, T.remove)));
 }
 
-// ------------------------------------------------------------------ публикация
+// Публикация
 
 function submitPage(itemId) {
   if (!me) { show(notice(T.signInFirst), h('a', { class: 'btn primary', href: '#/account' }, T.signIn)); return; }
@@ -529,7 +529,7 @@ function submitPage(itemId) {
   show(h('section', { class: 'panel' }, h('h2', {}, itemId ? T.newVersion : T.publish), form));
 }
 
-// ------------------------------------------------------------------ модерация
+// Модерация
 
 async function moderatePage() {
   if (!me || !me.moderator) { show(notice(T.signInFirst)); return; }
@@ -564,7 +564,7 @@ async function moderatePage() {
   })));
 }
 
-// ------------------------------------------------------------------ маршруты
+// Маршруты
 
 function route() {
   const [path] = (location.hash || '#/extensions').slice(1).split('?');

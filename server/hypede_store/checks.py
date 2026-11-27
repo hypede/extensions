@@ -79,7 +79,7 @@ def antivirus(path: Path, scanner: str = "") -> str:
     return "unavailable"
 
 
-# ------------------------------------------------------------- расширения
+# Расширения
 
 def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
     """Проверить zip расширения GNOME Shell. Возвращает (metadata, отчёт)."""
@@ -172,7 +172,7 @@ def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
     return clean_meta, report
 
 
-# ------------------------------------------------------------------ темы
+# Темы
 
 # Группы и ключи формата темы HypeDE (apps/theme/hypede_theme.py, TABLE).
 THEME_KEYS = {
@@ -287,7 +287,7 @@ def check_theme(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
     return info, report
 
 
-# --------------------------------------------------------------- картинки
+# Картинки
 
 def _open_image(raw: bytes, name: str = "image") -> Image.Image:
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
