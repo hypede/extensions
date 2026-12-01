@@ -190,7 +190,13 @@ THEME_KEYS = {
     "icons": {"theme", "cursor", "cursor-size"},
     "sounds": {"theme"},
 }
-THEME_TOP = {"hypede-theme", "name", "author", "description", "files"} | set(THEME_KEYS)
+THEME_TOP = {"hypede-theme", "name", "author", "description", "files",
+             "sound-files", "icon-files", "shell-css"} | set(THEME_KEYS)
+# Пакет темы (формат 2): звуки, значки и CSS оболочки
+SOUND_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,60}\.(oga|ogg|wav)$")
+ICON_NAME = re.compile(r"^(apps|places|mimetypes|status|devices|actions|categories|emblems)/"
+                       r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(svg|png)$")
+MAX_CSS = 256 * 1024
 MEDIA_MAGIC = {
     ".png": [(0, b"\x89PNG\r\n\x1a\n")], ".jpg": [(0, b"\xff\xd8\xff")], ".jpeg": [(0, b"\xff\xd8\xff")],
     ".gif": [(0, b"GIF87a"), (0, b"GIF89a")], ".webp": [(8, b"WEBP")], ".mp4": [(4, b"ftyp")],
@@ -228,8 +234,8 @@ def check_theme(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
         theme = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise CheckError(f"not a JSON theme file ({e})")
-    if not isinstance(theme, dict) or theme.get("hypede-theme") != 1:
-        raise CheckError("not a HypeDE theme (\"hypede-theme\": 1 is missing)")
+    if not isinstance(theme, dict) or theme.get("hypede-theme") not in (1, 2):
+        raise CheckError("not a HypeDE theme (\"hypede-theme\": 1 or 2 is missing)")
     if not str(theme.get("name") or "").strip():
         raise CheckError("the theme has no name")
     for key in theme:
@@ -276,6 +282,9 @@ def check_theme(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
                 report["errors"].append(str(e))
                 continue
             (Path(tmp) / f"{len(list(Path(tmp).iterdir()))}{ext}").write_bytes(data)
+        for name, data in _pack_files(theme, report):
+            (Path(tmp) / f"{len(list(Path(tmp).iterdir()))}{PurePosixPath(name).suffix}").write_bytes(data)
+        report["files"] += sum(len(theme.get(k) or {}) for k in ("sound-files", "icon-files"))
         (Path(tmp) / "theme.json").write_bytes(raw)
         report["antivirus"] = antivirus(Path(tmp), scanner)
     if report["antivirus"].startswith("infected"):
@@ -285,6 +294,46 @@ def check_theme(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
             "scheme": (theme.get("colors") or {}).get("scheme", "default"),
             "accent": (theme.get("colors") or {}).get("accent", "")}
     return info, report
+
+
+def _pack_files(theme: dict, report: dict) -> list:
+    """Звуки, значки и CSS из пакета темы; ошибки — в отчёт."""
+    out = []
+    for key, pattern in (("sound-files", SOUND_NAME), ("icon-files", ICON_NAME)):
+        files = theme.get(key) or {}
+        if not isinstance(files, dict):
+            report["errors"].append(f"{key} must be an object")
+            continue
+        for name, blob in files.items():
+            name = str(name)
+            if not pattern.match(name) or ".." in name:
+                report["errors"].append(f"{key}: bad file name “{name}”")
+                continue
+            try:
+                data = base64.b64decode(blob, validate=True)
+                if key == "sound-files":
+                    ogg = data[:4] == b"OggS"
+                    wav = data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+                    if not (ogg if name.endswith((".oga", ".ogg")) else wav):
+                        raise CheckError(f"{name}: not a sound")
+                elif name.endswith(".svg"):
+                    _check_svg(name, data)
+                else:
+                    _open_image(data, name)
+            except (ValueError, TypeError):
+                report["errors"].append(f"{name}: broken base64")
+                continue
+            except (CheckError, UnicodeDecodeError, SyntaxError) as e:
+                report["errors"].append(str(e))
+                continue
+            out.append((name, data))
+    css = theme.get("shell-css")
+    if css is not None:
+        if not isinstance(css, str) or len(css) > MAX_CSS:
+            report["errors"].append("shell-css must be text up to 256 KB")
+        elif re.search(r"@import|url\(\s*['\"]?(?!embedded:)", css, re.I):
+            report["errors"].append("shell-css: @import and outside url() are not allowed")
+    return out
 
 
 # Картинки

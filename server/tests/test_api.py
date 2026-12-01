@@ -212,6 +212,16 @@ def test_theme_flow(make_client):
     r = upload(client, "theme", theme_json(files={"evil.svg": base64.b64encode(
         b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').decode()}), name="Evil")
     assert r.json()["version"]["status"] == "rejected"
+    wav = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode()
+    svg = base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg"/>').decode()
+    r = upload(client, "theme", theme_json(**{"hypede-theme": 2, "sound-files": {"bell.wav": wav},
+                                              "icon-files": {"apps/firefox.svg": svg},
+                                              "shell-css": "#panel { color: red; }"}), name="Pack")
+    assert r.json()["version"]["status"] == "pending", r.text
+    r = upload(client, "theme", theme_json(**{"hypede-theme": 2, "sound-files": {"../x.wav": wav}}), name="Escape")
+    assert r.json()["version"]["status"] == "rejected"
+    r = upload(client, "theme", theme_json(**{"hypede-theme": 2, "shell-css": "@import url(http://x);"}), name="Css")
+    assert r.json()["version"]["status"] == "rejected"
     r = upload(client, "theme", theme_json(wallpaper={"light": "https://example.org/a.png"}), name="Remote")
     assert r.json()["version"]["status"] == "rejected"
     assert upload(client, "theme", b'{"name": "x"}', name="NotTheme").status_code == 400
