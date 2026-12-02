@@ -69,6 +69,18 @@ API, к которому сайт ходит по адресу из `assets/conf
 Ограничение Vercel: запрос и ответ функции — до 4,5 МБ, поэтому файлы
 расширений, тем и картинки — до 4 МБ.
 
+## bot-hosting.net
+
+Python 3.12 или новее, репозиторий `hypede/extensions` с GitHub, файл запуска
+`server/main.py` (порт он берёт из `SERVER_PORT`). Зависимости — в
+`requirements.txt` в корне, он подключает `server/requirements.txt`.
+Переменные — как в таблице выше, без `BLOB_READ_WRITE_TOKEN`, плюс
+`HYPEDE_STORE_DATA=server/data`: тогда всё лежит на диске сервера.
+ClamAV в 256 МБ памяти не помещается, поэтому загрузки проверяет тот же
+workflow `antivirus.yml`. Домен `api.extensions.hypede.xyz` подключается в
+панели (Custom domain): у регистратора — запись TXT для проверки и CNAME на
+адрес приложения `*.apps.bot-hosting.cloud`.
+
 ## Свой сервер
 
 ```
