@@ -69,6 +69,27 @@ API, к которому сайт ходит по адресу из `assets/conf
 Ограничение Vercel: запрос и ответ функции — до 4,5 МБ, поэтому файлы
 расширений, тем и картинки — до 4 МБ.
 
+## Подтверждение почты (Cloudflare)
+
+Без подтверждённой почты нельзя публиковать. Письмо уходит через REST API
+Cloudflare Email Service, Worker не нужен. Нужно:
+
+1. Домен в Cloudflare DNS и тариф Workers Paid (на бесплатном письма уходят
+   только на подтверждённые адреса аккаунта).
+2. Compute → Email Service → Email Sending → Onboard Domain → `hypede.xyz`.
+   Cloudflare сам добавит записи `cf-bounce` (MX, SPF, DKIM) и DMARC.
+3. API-токен с правом Email Sending (Edit) и переменные:
+
+   | Переменная | Значение |
+   |---|---|
+   | `HYPEDE_MAIL_CF_ACCOUNT` | ID аккаунта Cloudflare |
+   | `HYPEDE_MAIL_CF_TOKEN` | токен с правом Email Sending |
+   | `HYPEDE_MAIL_FROM` | `HypeDE <no-reply@hypede.xyz>` |
+   | `HYPEDE_STORE_SITE` | `https://extensions.hypede.xyz` |
+
+Без этих переменных почта не проверяется, и все аккаунты считаются
+подтверждёнными. Аккаунты, созданные до включения почты, тоже подтверждены.
+
 ## bot-hosting.net
 
 Python 3.12 или новее, репозиторий `hypede/extensions` с GitHub, файл запуска

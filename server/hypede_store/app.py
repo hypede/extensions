@@ -23,9 +23,9 @@ import unicodedata
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
-from . import checks
+from . import checks, mail
 from .auth import RateLimiter, check_password, hash_password, make_token, read_token
 from .config import Config
 from .repo import Repo, now
@@ -119,8 +119,23 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         data = {"handle": user["handle"], "displayName": user["display_name"], "bio": user.get("bio", ""),
                 "avatar": media_url("avatars", user.get("avatar", "")), "joined": user["created_at"]}
         if private:
-            data.update(email=user["email"], moderator=is_moderator(user))
+            data.update(email=user["email"], moderator=is_moderator(user), emailVerified=verified(user))
         return data
+
+    # Подтверждение почты. Аккаунты до него и сервер без почты — подтверждены.
+    def verified(user) -> bool:
+        return user.get("email_verified", True) or not config.mail_enabled
+
+    def send_verification(user) -> None:
+        token = secrets.token_urlsafe(24)
+        user["verify"] = {"hash": hashlib.sha256(token.encode()).hexdigest(),
+                          "expires": now() + config.verify_days * 86400}
+        repo.save_user(user)
+        link = f"{config.public_url}/api/auth/verify?u={user['id']}&t={token}"
+        try:
+            mail.send(config, user["email"], *mail.verification(config, user, link))
+        except mail.MailError as e:
+            raise HTTPException(502, f"could not send the confirmation email ({e})")
 
     def signed_in(user) -> dict:
         return {**profile(user, private=True),
@@ -197,7 +212,37 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
             raise HTTPException(409, "this nickname is taken")
         # Не больше пяти новых аккаунтов в час с одного адреса.
         limit(request, "register", 5, 3600)
-        return signed_in(repo.create_user(email, hash_password(password), handle, display))
+        user = repo.create_user(email, hash_password(password), handle, display)
+        if config.mail_enabled:
+            user["email_verified"] = False
+            user["lang"] = "ru" if body.get("lang") == "ru" else "en"
+            repo.save_user(user)
+            try:
+                send_verification(user)
+            except HTTPException:
+                pass  # аккаунт есть, письмо можно отправить ещё раз
+        return signed_in(user)
+
+    @app.get("/api/auth/verify")
+    def verify_email(u: str = Query(""), t: str = Query("")):
+        user = repo.user(u)
+        pending = (user or {}).get("verify") or {}
+        ok = bool(user and pending and pending.get("expires", 0) > now() and
+                  hmac.compare_digest(pending.get("hash", ""), hashlib.sha256(t.encode()).hexdigest()))
+        if ok:
+            user["email_verified"] = True
+            user.pop("verify", None)
+            repo.save_user(user)
+        lang = "ru/" if user and user.get("lang") == "ru" else ""
+        return RedirectResponse(f"{config.site_url}/{lang}catalog/#/account?verified={'1' if ok else '0'}", 302)
+
+    @app.post("/api/auth/resend")
+    def resend_verification(request: Request, user=Depends(require_user)):
+        if verified(user):
+            return {"emailVerified": True}
+        limit(request, "resend", 3, 3600)
+        send_verification(user)
+        return {"sent": True}
 
     @app.post("/api/auth/login")
     async def login(request: Request):
@@ -378,6 +423,8 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     async def add_version(request, item, upload, accept_terms) -> dict:
         if accept_terms not in ("true", "1", "on", "yes"):
             raise HTTPException(400, "you have to accept the terms")
+        if not verified(repo.user(item["owner_id"]) or {}):
+            raise HTTPException(403, "confirm your email first")
         limit(request, "upload", 20, 3600)
         if item["kind"] == "extension":
             raw = await read_upload(upload, config.max_extension, "the archive")

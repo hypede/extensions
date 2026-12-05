@@ -41,7 +41,10 @@ const T = RU ? {
   sentRejected: 'Автоматическая проверка не пройдена:', report: 'Что нашла проверка', antivirus: 'Антивирус',
   clean: 'угроз не найдено', unavailable: 'не запускался — проверит человек', warnings: 'Стоит посмотреть',
   noWarnings: 'подозрительных мест нет', approve: 'Одобрить', reject: 'Отклонить', notePlaceholder: 'Пояснение автору',
-  queueEmpty: 'Проверять нечего', signInFirst: 'Сначала войдите в аккаунт.', joined: 'С нами с',
+  queueEmpty: 'Проверять нечего', signInFirst: 'Сначала войдите в аккаунт.',
+  verifyPending: 'Подтвердите почту: мы отправили письмо со ссылкой. Без этого нельзя публиковать.',
+  resend: 'Отправить письмо ещё раз', resent: 'Письмо отправлено, проверьте почту и папку «Спам».',
+  verifiedOk: 'Почта подтверждена. Теперь можно публиковать.', verifiedBad: 'Ссылка устарела или уже использована. Отправьте письмо ещё раз.', joined: 'С нами с',
   notFound: 'Не найдено', back: 'Назад', versions: 'Версии', files: 'файлов', disclaimerTitle: 'Важно',
   openProfile: 'Открыть профиль', serverDown: 'Каталог сейчас недоступен. Попробуйте позже.',
 } : {
@@ -73,12 +76,16 @@ const T = RU ? {
   sentRejected: 'The automatic check failed:', report: 'What the check found', antivirus: 'Antivirus',
   clean: 'no threats found', unavailable: 'did not run — a person will check', warnings: 'Worth a look',
   noWarnings: 'nothing suspicious', approve: 'Approve', reject: 'Reject', notePlaceholder: 'Note for the author',
-  queueEmpty: 'Nothing to review', signInFirst: 'Sign in first.', joined: 'Joined',
+  queueEmpty: 'Nothing to review', signInFirst: 'Sign in first.',
+  verifyPending: 'Confirm your email: we sent you a link. You cannot publish until then.',
+  resend: 'Send the email again', resent: 'Sent. Check your inbox and the spam folder.',
+  verifiedOk: 'Your email is confirmed. You can publish now.', verifiedBad: 'The link has expired or was already used. Send the email again.', joined: 'Joined',
   notFound: 'Not found', back: 'Back', versions: 'Versions', files: 'files', disclaimerTitle: 'Important',
   openProfile: 'Open profile', serverDown: 'The catalog is not available right now. Try again later.',
 };
 // Ошибки API приходят по-английски — частые переводятся.
 const ERRORS_RU = {
+  'confirm your email first': 'Сначала подтвердите почту',
   'sign in first': 'Сначала войдите в аккаунт',
   'wrong email, nickname or password': 'Неверная почта, ник или пароль',
   'enter a valid email': 'Введите правильный адрес почты',
@@ -201,7 +208,7 @@ function statusChip(status) {
 function spinner() { return h('div', { class: 'spinner', role: 'progressbar' }); }
 
 function show(...nodes) {
-  app.replaceChildren(topbar(), ...nodes);
+  app.replaceChildren(topbar(), ...nodes.filter(Boolean));
   window.scrollTo({ top: 0 });
 }
 
@@ -375,7 +382,8 @@ function signInView() {
     e.preventDefault();
     try {
       signedIn(await api('/api/auth/register', { method: 'POST', json: {
-        email: email.value, handle: handle.value.toLowerCase(), displayName: display.value, password: pass.value } }));
+        email: email.value, handle: handle.value.toLowerCase(), displayName: display.value, password: pass.value,
+        lang: RU ? 'ru' : 'en' } }));
       route();
     } catch (err) { msg2.replaceChildren(notice(err.message, 'error')); }
   } }, h('h2', {}, T.createAccount), field(T.email, email), field(T.handle, handle, T.handleHint),
@@ -383,8 +391,28 @@ function signInView() {
   show(h('div', { class: 'two' }, h('div', {}, signIn, message), h('div', {}, register, msg2)));
 }
 
+// Почта не подтверждена: напоминание и кнопка «Отправить ещё раз»
+function verifyBanner() {
+  if (!me || me.emailVerified !== false) return null;
+  const box = h('div');
+  const button = h('button', { class: 'btn', type: 'button', onclick: async () => {
+    button.disabled = true;
+    try {
+      const r = await api('/api/auth/resend', { method: 'POST' });
+      if (r.emailVerified) { me.emailVerified = true; box.replaceChildren(notice(T.verifiedOk)); return; }
+      box.replaceChildren(notice(T.resent));
+    } catch (e) { box.replaceChildren(notice(e.message, 'error')); button.disabled = false; }
+  } }, T.resend);
+  box.append(notice(T.verifyPending, 'warn'), h('div', { class: 'row' }, button));
+  return box;
+}
+
 async function accountPage() {
   if (!me) { signInView(); return; }
+  const result = /verified=([01])/.exec(location.hash)?.[1];
+  if (result === '1') {
+    try { me = await api('/api/me'); } catch {}
+  }
   const status = h('div');
   const display = h('input', { type: 'text', value: me.displayName, maxlength: 60 });
   const handle = h('input', { type: 'text', value: me.handle, pattern: '[a-z0-9_\\-]{3,24}' });
@@ -434,6 +462,8 @@ async function accountPage() {
 
   const works = h('div', { class: 'list' }, spinner());
   show(
+    result ? notice(result === '1' ? T.verifiedOk : T.verifiedBad, result === '1' ? '' : 'error') : null,
+    verifyBanner(),
     h('div', { class: 'two' },
       h('section', { class: 'panel' }, h('h2', {}, T.profile), profileForm),
       h('section', { class: 'panel' }, h('h2', {}, T.myWorks), works,
@@ -471,6 +501,7 @@ function myWork(item) {
 
 function submitPage(itemId) {
   if (!me) { show(notice(T.signInFirst), h('a', { class: 'btn primary', href: '#/account' }, T.signIn)); return; }
+  if (me.emailVerified === false) { show(verifyBanner()); return; }
   const result = h('div');
   let kind = 'extension';
   const fileHint = h('span', { class: 'hint' }, T.fileExt);

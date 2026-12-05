@@ -10,6 +10,10 @@ HYPEDE_STORE_CLAMAV      путь к clamdscan или clamscan; пусто — �
 HYPEDE_STORE_SECRET      ключ подписи токенов входа (обязателен в бою)
 HYPEDE_STORE_SCAN_TOKEN  ключ для проверки антивирусом из GitHub Actions
 BLOB_READ_WRITE_TOKEN    задан — данные хранятся в Vercel Blob, а не на диске
+HYPEDE_MAIL_CF_ACCOUNT   ID аккаунта Cloudflare для писем (Email Service)
+HYPEDE_MAIL_CF_TOKEN     токен Cloudflare с правом Email Sending; без него почта не подтверждается
+HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@hypede.xyz>)
+HYPEDE_STORE_SITE        адрес сайта каталога, куда ведёт ссылка из письма
 """
 
 from __future__ import annotations
@@ -37,6 +41,11 @@ class Config:
     # Без ключа в окружении — случайный: входы сбросятся при перезапуске.
     secret: str = field(default_factory=lambda: os.environ.get("HYPEDE_STORE_SECRET") or secrets.token_hex(32))
     scan_token: str = field(default_factory=lambda: os.environ.get("HYPEDE_STORE_SCAN_TOKEN", ""))
+    mail_account: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_CF_ACCOUNT", ""))
+    mail_token: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_CF_TOKEN", ""))
+    mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@hypede.xyz>"))
+    site_url: str = field(default_factory=lambda: os.environ.get(
+        "HYPEDE_STORE_SITE", "https://extensions.hypede.xyz").rstrip("/"))
 
     # Пределы. На Vercel запрос и ответ функции — не больше 4,5 МБ, поэтому
     # файлы — до 4 МБ (расширениям хватает с запасом; темам — с обоями JPEG).
@@ -44,3 +53,8 @@ class Config:
     max_theme: int = 4 * 1024 * 1024
     max_image: int = 4 * 1024 * 1024
     session_days: int = 30
+    verify_days: int = 2
+
+    @property
+    def mail_enabled(self) -> bool:
+        return bool(self.mail_account and self.mail_token)

@@ -267,3 +267,35 @@ def test_profile_change_updates_catalog(make_client):
     assert card["author"] == {"handle": "painter_pro", "displayName": "Painter Pro", "avatar": ""}
     assert make_client().get("/api/users/painter").status_code == 404
     assert make_client().get("/api/users/painter_pro").json()["items"][0]["slug"] == "sky"
+
+
+def test_email_verification(tmp_path, monkeypatch):
+    from hypede_store import mail
+    sent = []
+    monkeypatch.setattr(mail, "send", lambda config, to, subject, text, html: sent.append((to, subject, text)))
+    config = Config(data=tmp_path, origins=["https://extensions.hypede.xyz"], moderators=[],
+                    public_url="http://testserver", clamav="", secret="s", scan_token="x",
+                    mail_account="acc", mail_token="tok", site_url="https://extensions.hypede.xyz")
+    client = TestClient(create_app(config))
+    r = client.post("/api/auth/register", headers=H, json={
+        "email": "new@example.org", "password": "correct horse battery", "handle": "newbie", "lang": "ru"})
+    assert r.status_code == 200 and r.json()["emailVerified"] is False
+    sign_in(client, r.json())
+    assert sent and sent[0][0] == "new@example.org" and "Подтвердите" in sent[0][1]
+    r = upload(client, "theme", theme_json(), name="Early")
+    assert r.status_code == 403 and "confirm your email" in r.text
+    link = next(w for w in sent[0][2].split() if "/api/auth/verify" in w)
+    path = link.replace("http://testserver", "")
+    bad = client.get(path[:-3] + "xyz", follow_redirects=False)
+    assert bad.status_code == 302 and bad.headers["location"].endswith("verified=0")
+    ok = client.get(path, follow_redirects=False)
+    assert ok.headers["location"] == "https://extensions.hypede.xyz/ru/catalog/#/account?verified=1"
+    assert client.get("/api/me").json()["emailVerified"] is True
+    assert client.get(path, follow_redirects=False).headers["location"].endswith("verified=0")
+    assert client.post("/api/auth/resend", headers=H).json() == {"emailVerified": True}
+
+
+def test_without_mail_everyone_is_verified(make_client):
+    client = make_client()
+    data = register(client, "plain")
+    assert data["emailVerified"] is True
