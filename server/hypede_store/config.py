@@ -12,7 +12,7 @@ HYPEDE_STORE_SCAN_TOKEN  ключ для проверки антивирусом
 BLOB_READ_WRITE_TOKEN    задан — данные хранятся в Vercel Blob, а не на диске
 HYPEDE_MAIL_CF_ACCOUNT   ID аккаунта Cloudflare для писем (Email Service)
 HYPEDE_MAIL_CF_TOKEN     токен Cloudflare с правом Email Sending; без него почта не подтверждается
-HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@hypede.xyz>)
+HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@register.hypede.xyz>)
 HYPEDE_STORE_SITE        адрес сайта каталога, куда ведёт ссылка из письма
 """
 
@@ -43,7 +43,7 @@ class Config:
     scan_token: str = field(default_factory=lambda: os.environ.get("HYPEDE_STORE_SCAN_TOKEN", ""))
     mail_account: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_CF_ACCOUNT", ""))
     mail_token: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_CF_TOKEN", ""))
-    mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@hypede.xyz>"))
+    mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@register.hypede.xyz>"))
     site_url: str = field(default_factory=lambda: os.environ.get(
         "HYPEDE_STORE_SITE", "https://extensions.hypede.xyz").rstrip("/"))
 
