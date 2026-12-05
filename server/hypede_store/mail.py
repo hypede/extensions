@@ -1,4 +1,4 @@
-"""Письма через Cloudflare Email Service (REST API, без Worker)."""
+"""Письма через Resend или Cloudflare Email Service (REST API)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import json
 import urllib.error
 import urllib.request
 
-API = "https://api.cloudflare.com/client/v4/accounts/{account}/email/sending/send"
+CLOUDFLARE = "https://api.cloudflare.com/client/v4/accounts/{account}/email/sending/send"
+RESEND = "https://api.resend.com/emails"
 
 
 class MailError(Exception):
@@ -18,20 +19,23 @@ def send(config, to: str, subject: str, text: str, html: str) -> None:
     if not config.mail_enabled:
         raise MailError("mail is not configured")
     body = json.dumps({"from": config.mail_from, "to": [to], "subject": subject, "text": text, "html": html}).encode()
-    request = urllib.request.Request(API.format(account=config.mail_account), data=body, method="POST", headers={
-        "Authorization": f"Bearer {config.mail_token}", "Content-Type": "application/json"})
+    url, token = (RESEND, config.mail_resend) if config.mail_resend else \
+        (CLOUDFLARE.format(account=config.mail_account), config.mail_token)
+    request = urllib.request.Request(url, data=body, method="POST", headers={
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "hypede-store"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             result = json.loads(response.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
-            errors = json.loads(e.read() or b"{}").get("errors") or []
+            reply = json.loads(e.read() or b"{}")
+            errors = reply.get("errors") or [reply]
         except ValueError:
             errors = []
         raise MailError("; ".join(str(x.get("message", x)) for x in errors) or f"HTTP {e.code}")
     except (urllib.error.URLError, OSError) as e:
         raise MailError(str(e))
-    if not result.get("success"):
+    if not (result.get("success") or result.get("id")):
         raise MailError(str(result.get("errors") or "unknown error"))
 
 

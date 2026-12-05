@@ -10,9 +10,10 @@ HYPEDE_STORE_CLAMAV      путь к clamdscan или clamscan; пусто — �
 HYPEDE_STORE_SECRET      ключ подписи токенов входа (обязателен в бою)
 HYPEDE_STORE_SCAN_TOKEN  ключ для проверки антивирусом из GitHub Actions
 BLOB_READ_WRITE_TOKEN    задан — данные хранятся в Vercel Blob, а не на диске
-HYPEDE_MAIL_CF_ACCOUNT   ID аккаунта Cloudflare для писем (Email Service)
+HYPEDE_MAIL_RESEND_TOKEN ключ Resend для писем; если задан, письма идут через Resend
+HYPEDE_MAIL_CF_ACCOUNT   ID аккаунта Cloudflare для писем (Email Service), если нет ключа Resend
 HYPEDE_MAIL_CF_TOKEN     токен Cloudflare с правом Email Sending; без него почта не подтверждается
-HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@register.hypede.xyz>)
+HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@hypede.xyz>; для Cloudflare — no-reply@register.hypede.xyz)
 HYPEDE_STORE_SITE        адрес сайта каталога, куда ведёт ссылка из письма
 """
 
@@ -41,9 +42,10 @@ class Config:
     # Без ключа в окружении — случайный: входы сбросятся при перезапуске.
     secret: str = field(default_factory=lambda: os.environ.get("HYPEDE_STORE_SECRET") or secrets.token_hex(32))
     scan_token: str = field(default_factory=lambda: os.environ.get("HYPEDE_STORE_SCAN_TOKEN", ""))
+    mail_resend: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_RESEND_TOKEN", ""))
     mail_account: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_CF_ACCOUNT", ""))
     mail_token: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_CF_TOKEN", ""))
-    mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@register.hypede.xyz>"))
+    mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@hypede.xyz>"))
     site_url: str = field(default_factory=lambda: os.environ.get(
         "HYPEDE_STORE_SITE", "https://extensions.hypede.xyz").rstrip("/"))
 
@@ -57,4 +59,4 @@ class Config:
 
     @property
     def mail_enabled(self) -> bool:
-        return bool(self.mail_account and self.mail_token)
+        return bool(self.mail_resend or (self.mail_account and self.mail_token))
