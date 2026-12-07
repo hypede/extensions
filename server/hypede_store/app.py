@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from . import checks, mail
+from . import checks, cloudai, mail
 from .auth import RateLimiter, check_password, hash_password, make_token, read_token
 from .config import Config
 from .repo import Repo, now
@@ -137,9 +137,9 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         except mail.MailError as e:
             raise HTTPException(502, f"could not send the confirmation email ({e})")
 
-    def signed_in(user) -> dict:
-        return {**profile(user, private=True),
-                "token": make_token(config.secret, user["id"], user.get("epoch", 0), config.session_days)}
+    def signed_in(user, device: bool = False) -> dict:
+        days = config.device_days if device else config.session_days
+        return {**profile(user, private=True), "token": make_token(config.secret, user["id"], user.get("epoch", 0), days)}
 
     async def read_upload(upload: UploadFile, limit_bytes: int, what: str) -> bytes:
         data = await upload.read(limit_bytes + 1)
@@ -221,7 +221,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
                 send_verification(user)
             except HTTPException:
                 pass  # аккаунт есть, письмо можно отправить ещё раз
-        return signed_in(user)
+        return signed_in(user, body.get("device") is True)
 
     @app.get("/api/auth/verify")
     def verify_email(u: str = Query(""), t: str = Query("")):
@@ -257,7 +257,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
             raise HTTPException(401, "wrong email, nickname or password")
         if user.get("banned"):
             raise HTTPException(403, "this account is blocked")
-        return signed_in(user)
+        return signed_in(user, body.get("device") is True)
 
     @app.post("/api/auth/logout")
     def logout(user=Depends(current_user)):
@@ -666,6 +666,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         repo.save_item(item)
         return {"status": v["status"]}
 
+    cloudai.register(app, config, repo, require_user, verified, limiter)
     return app
 
 

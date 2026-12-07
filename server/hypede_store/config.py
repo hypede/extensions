@@ -15,14 +15,28 @@ HYPEDE_MAIL_CF_ACCOUNT   ID аккаунта Cloudflare для писем (Email
 HYPEDE_MAIL_CF_TOKEN     токен Cloudflare с правом Email Sending; без него почта не подтверждается
 HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@hypede.xyz>; для Cloudflare — no-reply@register.hypede.xyz)
 HYPEDE_STORE_SITE        адрес сайта каталога, куда ведёт ссылка из письма
+NVIDIA_API_KEY           ключ NVIDIA NIM для облачного помощника; без него /api/ai/chat отвечает 503
+HYPEDE_AI_URL            адрес API, совместимого с OpenAI (https://integrate.api.nvidia.com/v1)
+HYPEDE_AI_MODEL          модель (deepseek-ai/deepseek-v4-flash)
+HYPEDE_AI_<ЛИМИТ>        лимиты помощника, например HYPEDE_AI_MESSAGES_PER_DAY=50 (см. AI_LIMITS)
 """
 
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+AI_LIMITS = {"messagesPerDay": 50, "messagesPerMinute": 6, "inputChars": 4000, "inputCharsPerDay": 100000,
+             "contextChars": 24000, "outputTokens": 1500, "outputTokensPerDay": 60000, "history": 20}
+
+
+def _ai_limits() -> dict:
+    return {k: int(os.environ.get("HYPEDE_AI_" + re.sub(r"([A-Z])", r"_\1", k).upper(), v))
+            for k, v in AI_LIMITS.items()}
 
 
 def _list(name: str, default: str = "") -> list[str]:
@@ -48,6 +62,11 @@ class Config:
     mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@hypede.xyz>"))
     site_url: str = field(default_factory=lambda: os.environ.get(
         "HYPEDE_STORE_SITE", "https://extensions.hypede.xyz").rstrip("/"))
+    ai_key: str = field(default_factory=lambda: os.environ.get("NVIDIA_API_KEY", ""))
+    ai_url: str = field(default_factory=lambda: os.environ.get(
+        "HYPEDE_AI_URL", "https://integrate.api.nvidia.com/v1").rstrip("/"))
+    ai_model: str = field(default_factory=lambda: os.environ.get("HYPEDE_AI_MODEL", "deepseek-ai/deepseek-v4-flash"))
+    ai_limits: dict = field(default_factory=_ai_limits)
 
     # Пределы. На Vercel запрос и ответ функции — не больше 4,5 МБ, поэтому
     # файлы — до 4 МБ (расширениям хватает с запасом; темам — с обоями JPEG).
@@ -55,6 +74,7 @@ class Config:
     max_theme: int = 4 * 1024 * 1024
     max_image: int = 4 * 1024 * 1024
     session_days: int = 30
+    device_days: int = 365
     verify_days: int = 2
 
     @property
