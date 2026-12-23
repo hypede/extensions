@@ -132,6 +132,7 @@ function h(tag, attrs = {}, ...children) {
     if (key === 'class') el.className = value;
     else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
     else if (key === 'text') el.textContent = value;
+    else if (key === 'style') el.style.cssText = value;  // атрибут style запрещает CSP
     else el.setAttribute(key, value === true ? '' : value);
   }
   for (const child of children.flat()) {
@@ -587,7 +588,7 @@ async function moderatePage() {
       item.uuid ? h('p', { class: 'byline' }, 'UUID: ' + item.uuid) : null,
       reportView(v.report),
       h('div', { class: 'row' },
-        h('button', { class: 'btn', onclick: () => downloadPrivate(`/api/items/${item.id}/download?version=${v.number}`, 'version') }, T.download),
+        v.number ? h('button', { class: 'btn', onclick: () => downloadPrivate(`/api/items/${item.id}/download?version=${v.number}`, 'version') }, T.download) : null,
         note,
         h('button', { class: 'btn primary', onclick: () => decide('approve') }, T.approve),
         h('button', { class: 'btn danger', onclick: () => decide('reject') }, T.reject)),
@@ -605,7 +606,7 @@ function route() {
     case 'item': return itemPage(parts[1], parts[2]);
     case 'user': return userPage(parts[1]);
     case 'account': return accountPage();
-    case 'submit': return submitPage(parts[1] ? Number(parts[1]) : null);
+    case 'submit': return submitPage(parts[1]);
     case 'moderate': return moderatePage();
     default: return browse('extension');
   }
