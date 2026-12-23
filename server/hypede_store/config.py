@@ -3,7 +3,7 @@
 HYPEDE_STORE_DATA        каталог данных: база, файлы, картинки (./data)
 HYPEDE_STORE_ORIGINS     адреса сайта, которым можно ходить в API с входом
                          (через запятую; https://extensions.hypede.xyz)
-HYPEDE_STORE_MODERATORS  ники или адреса почты модераторов (через запятую)
+HYPEDE_STORE_MODERATORS  id аккаунтов модераторов (через запятую); ник и почту может занять кто угодно
 HYPEDE_STORE_SECURE      1 — куки только по HTTPS (по умолчанию 1)
 HYPEDE_STORE_PUBLIC_URL  внешний адрес API, для ссылок (https://api.extensions.hypede.xyz)
 HYPEDE_STORE_CLAMAV      путь к clamdscan или clamscan; пусто — найти самому
@@ -30,8 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-AI_LIMITS = {"messagesPerDay": 50, "messagesPerMinute": 6, "inputChars": 4000, "inputCharsPerDay": 100000,
-             "contextChars": 24000, "outputTokens": 1500, "outputTokensPerDay": 60000, "history": 20}
+AI_LIMITS = {"messagesPerDay": 50, "messagesPerMinute": 6, "inputChars": 4000, "inputCharsPerDay": 300000,
+             "contextChars": 24000, "outputTokens": 1500, "outputTokensPerDay": 60000, "history": 20,
+             "serverMessagesPerDay": 1000}
 
 
 def _ai_limits() -> dict:

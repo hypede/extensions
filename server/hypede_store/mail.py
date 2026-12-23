@@ -42,7 +42,7 @@ def send(config, to: str, subject: str, text: str, html: str) -> None:
 def verification(config, user: dict, link: str) -> tuple[str, str, str]:
     """Тема, текст и HTML письма с подтверждением почты (по-русски или по-английски)."""
     ru = user.get("lang") == "ru"
-    name = user.get("display_name") or user["handle"]
+    name = user["handle"]  # в отображаемое имя можно вписать чужую ссылку
     if ru:
         subject = "Подтвердите почту в каталоге HypeDE"
         lines = [f"Здравствуйте, {name}!", "",

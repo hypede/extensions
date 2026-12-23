@@ -20,15 +20,22 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 SUPPORTED_SHELL = {"48", "49", "50", "51"}
 UUID = re.compile(r"^[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}$")
 MAX_FILES = 600
 MAX_UNPACKED = 40 * 1024 * 1024
-MAX_PIXELS = 40_000_000
+MAX_CODE = 4 * 1024 * 1024
+MAX_METADATA = 64 * 1024
+MAX_WARNINGS = 300
+# Обои 5K и фото с телефона проходят, а разбор занимает до 110 МБ памяти. WebP Pillow держит в четырёх копиях.
+MAX_PIXELS = 16_000_000
+MAX_WEBP_PIXELS = 5_000_000
+IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "GIF")
 
 # Что не должно лежать в расширении GNOME: исполняемые файлы и библиотеки.
 BINARY_MAGIC = [b"\x7fELF", b"MZ", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"#!/"]
@@ -81,6 +88,33 @@ def antivirus(path: Path, scanner: str = "") -> str:
 
 # Расширения
 
+def _read(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """Файл из архива — не больше размера, который заявлен в каталоге архива."""
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise CheckError(f"{info.filename}: unsupported compression, use a regular zip")
+    try:
+        with archive.open(info) as file:
+            return file.read(info.file_size + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError) as e:
+        raise CheckError(f"{info.filename}: broken archive ({e.__class__.__name__})")
+
+
+def _code_warnings(name: str, text: str) -> list[dict]:
+    lines = text.split("\n")
+    found = [{"file": name, "line": number, "what": "very long line (minified or obfuscated code)"}
+             for number, line in enumerate(lines, 1) if len(line) > MAX_LINE]
+    for pattern, what in CODE_PATTERNS:
+        number, start = 1, 0
+        for match in pattern.finditer(text):
+            number, start = number + text.count("\n", start, match.start()), match.start()
+            if len(found) > MAX_WARNINGS:
+                break
+            warning = {"file": name, "line": number, "what": what, "code": lines[number - 1].strip()[:200]}
+            if warning not in found[-1:]:
+                found.append(warning)
+    return found
+
+
 def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
     """Проверить zip расширения GNOME Shell. Возвращает (metadata, отчёт)."""
     report = {"kind": "extension", "warnings": [], "errors": [], "files": 0}
@@ -106,6 +140,8 @@ def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
             raise CheckError(f"symbolic link in the archive: {name}")
         if info.is_dir():
             continue
+        if name in names:
+            raise CheckError(f"two files with the same name in the archive: {name}")
         names[name] = info
 
     # metadata.json — в корне архива (как у gnome-extensions pack).
@@ -113,14 +149,17 @@ def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
         raise CheckError("metadata.json must be at the root of the archive")
     if "extension.js" not in names:
         raise CheckError("extension.js must be at the root of the archive")
+    if names["metadata.json"].file_size > MAX_METADATA:
+        raise CheckError("metadata.json is too large")
+    metadata = _read(archive, names["metadata.json"])
     try:
-        meta = json.loads(archive.read("metadata.json").decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        meta = json.loads(metadata.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
         raise CheckError(f"metadata.json is not valid JSON ({e})")
     if not isinstance(meta, dict):
         raise CheckError("metadata.json must be an object")
     uuid = str(meta.get("uuid", ""))
-    if not UUID.match(uuid):
+    if not UUID.fullmatch(uuid):
         raise CheckError("metadata.json: uuid must look like name@author.example")
     for key in ("name", "description"):
         if not str(meta.get(key, "")).strip():
@@ -132,9 +171,11 @@ def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
         raise CheckError("metadata.json: shell-version must include a GNOME Shell version HypeDE runs "
                          f"({', '.join(sorted(SUPPORTED_SHELL))})")
 
+    if sum(i.file_size for n, i in names.items() if n.lower().endswith((".js", ".mjs"))) > MAX_CODE:
+        raise CheckError("more than 4 MB of code")
     for name, info in names.items():
         suffix = PurePosixPath(name).suffix.lower()
-        data = archive.read(info)
+        data = _read(archive, info)
         if suffix in FORBIDDEN_EXT:
             report["errors"].append(f"{name}: executable files are not allowed in extensions")
             continue
@@ -151,14 +192,9 @@ def check_extension(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
             except UnicodeDecodeError:
                 report["errors"].append(f"{name}: not a text file")
                 continue
-            for number, line in enumerate(text.splitlines(), 1):
-                if len(line) > MAX_LINE:
-                    report["warnings"].append({"file": name, "line": number, "what": "very long line (minified or obfuscated code)"})
-                for pattern, what in CODE_PATTERNS:
-                    if pattern.search(line):
-                        report["warnings"].append({"file": name, "line": number, "what": what,
-                                                   "code": line.strip()[:200]})
-    report["warnings"] = report["warnings"][:300]
+            report["warnings"] += _code_warnings(name, text)
+    if len(report["warnings"]) > MAX_WARNINGS:
+        report["warnings"][MAX_WARNINGS:] = [{"file": "", "line": 0, "what": "more places than shown here, read all the code"}]
 
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "extension.zip"
@@ -232,7 +268,7 @@ def check_theme(raw: bytes, scanner: str = "") -> tuple[dict, dict]:
     report = {"kind": "theme", "warnings": [], "errors": [], "files": 0}
     try:
         theme = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+    except (ValueError, RecursionError) as e:
         raise CheckError(f"not a JSON theme file ({e})")
     if not isinstance(theme, dict) or theme.get("hypede-theme") not in (1, 2):
         raise CheckError("not a HypeDE theme (\"hypede-theme\": 1 or 2 is missing)")
@@ -306,7 +342,7 @@ def _pack_files(theme: dict, report: dict) -> list:
             continue
         for name, blob in files.items():
             name = str(name)
-            if not pattern.match(name) or ".." in name:
+            if not pattern.fullmatch(name) or ".." in name:
                 report["errors"].append(f"{key}: bad file name “{name}”")
                 continue
             try:
@@ -339,13 +375,11 @@ def _pack_files(theme: dict, report: dict) -> list:
 # Картинки
 
 def _open_image(raw: bytes, name: str = "image") -> Image.Image:
-    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    """Формат и размер — по заголовку, пиксели ещё не распакованы."""
     try:
-        probe = Image.open(io.BytesIO(raw))
-        probe.verify()
-        image = Image.open(io.BytesIO(raw))
-        image.load()
-    except (OSError, Image.DecompressionBombError, SyntaxError, ValueError) as e:
+        Image.open(io.BytesIO(raw), formats=IMAGE_FORMATS).verify()
+        image = Image.open(io.BytesIO(raw), formats=IMAGE_FORMATS)
+    except Exception as e:  # на испорченных файлах Pillow бросает что угодно
         raise CheckError(f"{name}: not a valid image ({e.__class__.__name__})")
     if image.width * image.height > MAX_PIXELS:
         raise CheckError(f"{name}: the image is too large")
@@ -356,12 +390,19 @@ def reencode_image(raw: bytes, max_side: int, square: bool = False) -> bytes:
     """Пересобрать картинку в PNG: из файла остаются только пиксели —
     метаданные и всё, что могло прятаться в файле, пропадают."""
     image = _open_image(raw)
-    image = image.convert("RGBA")
-    if square:
-        side = min(image.width, image.height)
-        left, top = (image.width - side) // 2, (image.height - side) // 2
-        image = image.crop((left, top, left + side, top + side))
-    image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    if image.format == "WEBP" and image.width * image.height > MAX_WEBP_PIXELS:
+        raise CheckError("the WebP picture is larger than 5 megapixels, use PNG or JPEG")
     out = io.BytesIO()
-    image.save(out, "PNG", optimize=True)
+    try:
+        # Прозрачные картинки Pillow при уменьшении копирует целиком: сначала убрать лишние пиксели
+        if image.mode != "RGB":
+            image.thumbnail((2560, 2560), Image.Resampling.NEAREST)
+            image = image.convert("RGBA")
+        if square:
+            side = min(max_side, *image.size)
+            image = ImageOps.fit(image, (side, side), Image.Resampling.LANCZOS)
+        image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        image.convert("RGBA").save(out, "PNG", optimize=True)
+    except Exception as e:
+        raise CheckError(f"not a valid image ({e.__class__.__name__})")
     return out.getvalue()

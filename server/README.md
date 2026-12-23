@@ -55,7 +55,7 @@ API, к которому сайт ходит по адресу из `assets/conf
    | Переменная | Значение |
    |---|---|
    | `HYPEDE_STORE_SECRET` | длинная случайная строка (подпись входов) |
-   | `HYPEDE_STORE_MODERATORS` | ваш ник или почта |
+   | `HYPEDE_STORE_MODERATORS` | id вашего аккаунта (см. «Модераторы») |
    | `HYPEDE_STORE_PUBLIC_URL` | адрес API, например `https://api.extensions.hypede.xyz` |
    | `HYPEDE_STORE_ORIGINS` | `https://extensions.hypede.xyz` |
    | `HYPEDE_STORE_SCAN_TOKEN` | ещё одна случайная строка — для антивируса |
@@ -91,7 +91,8 @@ HypeDE его не видит и ходит сюда с токеном вход�
 | `MESSAGES_PER_DAY` | 50 | сообщений в день |
 | `MESSAGES_PER_MINUTE` | 6 | сообщений в минуту |
 | `INPUT_CHARS` | 4000 | символов в одном сообщении |
-| `INPUT_CHARS_PER_DAY` | 100000 | символов ввода в день |
+| `INPUT_CHARS_PER_DAY` | 300000 | символов, отправленных модели за день, вместе с историей разговора |
+| `SERVER_MESSAGES_PER_DAY` | 1000 | сообщений в день от всех вместе |
 | `CONTEXT_CHARS` | 24000 | символов всей переписки, что уходит модели (старое отрезается) |
 | `OUTPUT_TOKENS` | 1500 | токенов в одном ответе |
 | `OUTPUT_TOKENS_PER_DAY` | 60000 | токенов ответов в день |
@@ -136,6 +137,9 @@ ClamAV в 256 МБ памяти не помещается, поэтому заг
 workflow `antivirus.yml`. Домен `api.extensions.hypede.xyz` подключается в
 панели (Custom domain): у регистратора — запись TXT для проверки и CNAME на
 адрес приложения `*.apps.bot-hosting.cloud`.
+В `FORWARDED_ALLOW_IPS` впишите адрес прокси хостинга, иначе лимиты входа
+станут общими для всех. Этот адрес виден в журнале: пока сервер прокси не
+доверяет, все запросы приходят с одного адреса и ненулевого порта.
 
 ## Свой сервер
 
@@ -143,7 +147,7 @@ workflow `antivirus.yml`. Домен `api.extensions.hypede.xyz` подключ�
 pip install -r server/requirements.txt
 cd server
 HYPEDE_STORE_PUBLIC_URL=http://127.0.0.1:8080 HYPEDE_STORE_ORIGINS=http://127.0.0.1:8000 \
-HYPEDE_STORE_MODERATORS=ваш_ник HYPEDE_STORE_SECRET=что-нибудь-длинное \
+HYPEDE_STORE_SECRET=что-нибудь-длинное \
 python -m uvicorn index:app --port 8080
 ```
 
@@ -153,9 +157,20 @@ python -m uvicorn index:app --port 8080
 Docker-образ с ClamAV — `server/Dockerfile`, за Caddy
 (`server/Caddyfile.example`). Данные — в томе `/data`.
 
-Модераторов можно назначать и командой
+Адресу из `X-Forwarded-For` сервер верит, только если запрос пришёл из
+частной сети, то есть от прокси рядом. Прокси с другим адресом
+перечисляются в `FORWARDED_ALLOW_IPS`.
+
+## Модераторы
+
 `python -m hypede_store.admin moderator НИК` (там же `ban`, `unban`,
-`queue`); она работает с тем же хранилищем, что и сервис.
+`queue`); команда работает с тем же хранилищем, что и сервис. Если на
+хостинге нет командной строки, впишите id аккаунта в
+`HYPEDE_STORE_MODERATORS`: он лежит в `index/handle/<ник>.json`. Ник или почта
+не подойдут: их может занять кто угодно.
+
+Правка карточки одобренной работы (название, описания, ссылка, картинка)
+тоже ждёт модератора и до проверки никому не видна.
 
 ## Тесты
 

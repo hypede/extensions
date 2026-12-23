@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import unicodedata
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -28,7 +30,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from . import checks, cloudai, mail
 from .auth import RateLimiter, check_password, hash_password, make_token, read_token
 from .config import Config
-from .repo import Repo, now
+from .repo import Repo, StaleUser, now
 from .storage import Storage, from_env
 
 HANDLE = re.compile(r"^[a-z0-9_-]{3,24}$")
@@ -36,6 +38,7 @@ EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}$")
 RESERVED = {"admin", "hypede", "moderator", "support", "root", "system", "api", "official", "help", "staff"}
 KINDS = {"extension", "theme"}
 MEDIA_NAME = re.compile(r"^[0-9a-f]+-[0-9a-f]+\.png$")
+MAX_BODY = 10 * 1024 * 1024  # два файла по 4 МБ и поля формы
 PUBLIC_CACHE = "public, max-age=30, s-maxage=60, stale-while-revalidate=300"
 
 DISCLAIMER = {
@@ -57,6 +60,9 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     repo = Repo(storage or from_env(config.data))
     store = repo.s
     limiter = RateLimiter()
+    # Файлы проверяются по одному: так хватает памяти, а остальные запросы не ждут.
+    checking = CapacityLimiter(1)
+    no_password = hash_password(secrets.token_hex(8))
     app = FastAPI(title="HypeDE Extensions API", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config = config
     app.state.repo = repo
@@ -69,6 +75,8 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     async def security_headers(request: Request, call_next):
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-hypede") != "1":
             return JSONResponse({"error": "missing X-HypeDE header"}, status_code=403)
+        if "transfer-encoding" in request.headers or int(request.headers.get("content-length") or 0) > MAX_BODY:
+            return JSONResponse({"detail": "the request is too large"}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
@@ -76,11 +84,25 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         response.headers.setdefault("Cache-Control", "no-store")
         return response
 
+    @app.exception_handler(StaleUser)
+    def stale_user(request: Request, error: StaleUser):
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+
     # Помощники
 
     def client(request: Request) -> str:
-        forwarded = request.headers.get("x-forwarded-for", "")
-        return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "?")
+        # Vercel сам записывает настоящий адрес, на своём сервере его определяет uvicorn (FORWARDED_ALLOW_IPS).
+        vercel = request.headers.get("x-real-ip") if os.environ.get("VERCEL") else ""
+        return vercel or (request.client.host if request.client else "?")
+
+    async def read_json(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict):
+            raise HTTPException(400, "the request must be a JSON object")
+        return body
 
     def limit(request: Request, what: str, count: int, window: float) -> None:
         if not limiter.allow(f"{what}:{client(request)}", count, window):
@@ -104,8 +126,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         return user
 
     def is_moderator(user) -> bool:
-        return user is not None and (user.get("role") == "moderator" or user["handle"].lower() in config.moderators
-                                     or user["email"].lower() in config.moderators)
+        return user is not None and (user.get("role") == "moderator" or user["id"] in config.moderators)
 
     def require_moderator(user=Depends(require_user)):
         if not is_moderator(user):
@@ -128,9 +149,8 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
 
     def send_verification(user) -> None:
         token = secrets.token_urlsafe(24)
-        user["verify"] = {"hash": hashlib.sha256(token.encode()).hexdigest(),
-                          "expires": now() + config.verify_days * 86400}
-        repo.save_user(user)
+        repo.update_user(user, verify={"hash": hashlib.sha256(token.encode()).hexdigest(),
+                                       "expires": now() + config.verify_days * 86400})
         link = f"{config.public_url}/api/auth/verify?u={user['id']}&t={token}"
         try:
             mail.send(config, user["email"], *mail.verification(config, user, link))
@@ -148,6 +168,12 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         if not data:
             raise HTTPException(400, f"{what} is empty")
         return data
+
+    async def check(function, *args):
+        try:
+            return await to_thread.run_sync(function, *args, limiter=checking)
+        except checks.CheckError as e:
+            raise HTTPException(400, str(e))
 
     def version_view(item, v) -> dict:
         return {"id": f"{item['id']}-{v['number']}", "number": v["number"], "status": v["status"],
@@ -170,6 +196,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
                                "meta": version.get("meta", {}), "approved": version.get("reviewed_at"),
                                "download": f"{config.public_url}/api/items/{item['id']}/download"}
         if viewer is not None and (viewer["id"] == item["owner_id"] or is_moderator(viewer)):
+            data["draft"] = item.get("draft")
             data["versions"] = [version_view(item, v) for v in sorted(item["versions"], key=lambda v: -v["number"])]
         return data
 
@@ -193,16 +220,16 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     @app.post("/api/auth/register")
     async def register(request: Request):
         limit(request, "register-try", 30, 3600)
-        body = await request.json()
+        body = await read_json(request)
         email = str(body.get("email", "")).strip().lower()
         password = str(body.get("password", ""))
         handle = str(body.get("handle", "")).strip().lower()
         display = str(body.get("displayName", "")).strip() or handle
-        if not EMAIL.match(email):
+        if not EMAIL.fullmatch(email):
             raise HTTPException(400, "enter a valid email")
         if len(password) < 10 or len(password) > 200:
             raise HTTPException(400, "the password must be at least 10 characters")
-        if not HANDLE.match(handle) or handle in RESERVED:
+        if not HANDLE.fullmatch(handle) or handle in RESERVED:
             raise HTTPException(400, "the nickname must be 3–24 Latin letters, digits, _ or -")
         if len(display) > 60:
             raise HTTPException(400, "the name is too long")
@@ -218,7 +245,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
             user["lang"] = "ru" if body.get("lang") == "ru" else "en"
             repo.save_user(user)
             try:
-                send_verification(user)
+                await to_thread.run_sync(send_verification, user)
             except HTTPException:
                 pass  # аккаунт есть, письмо можно отправить ещё раз
         return signed_in(user, body.get("device") is True)
@@ -230,9 +257,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         ok = bool(user and pending and pending.get("expires", 0) > now() and
                   hmac.compare_digest(pending.get("hash", ""), hashlib.sha256(t.encode()).hexdigest()))
         if ok:
-            user["email_verified"] = True
-            user.pop("verify", None)
-            repo.save_user(user)
+            repo.update_user(user, email_verified=True, verify=None)
         lang = "ru/" if user and user.get("lang") == "ru" else ""
         return RedirectResponse(f"{config.site_url}/{lang}catalog/#/account?verified={'1' if ok else '0'}", 302)
 
@@ -247,13 +272,17 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     @app.post("/api/auth/login")
     async def login(request: Request):
         limit(request, "login", 10, 600)
-        body = await request.json()
-        login_id = str(body.get("login", "")).strip().lower()
-        user = repo.user_by_email(login_id) if "@" in login_id else repo.user_by_handle(login_id)
+        body = await read_json(request)
+        login_id = str(body.get("login", "")).strip().lower()[:300]
+        by_handle = HANDLE.fullmatch(login_id)
+        user = repo.user_by_email(login_id) if "@" in login_id else by_handle and repo.user_by_handle(login_id)
+        # Подбор пароля к одному аккаунту с разных адресов
+        if not limiter.allow(f"login-to:{user['id'] if user else login_id}", 20, 900):
+            raise HTTPException(429, "too many requests, try again later")
         # Хеш считается и для несуществующего пользователя — по времени
         # ответа нельзя узнать, есть ли такой адрес.
-        stored = user["password"] if user else hash_password(secrets.token_hex(8))
-        if not check_password(str(body.get("password", "")), stored) or user is None:
+        stored = user["password"] if user else no_password
+        if not check_password(str(body.get("password", "")), stored) or not user:
             raise HTTPException(401, "wrong email, nickname or password")
         if user.get("banned"):
             raise HTTPException(403, "this account is blocked")
@@ -263,8 +292,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     def logout(user=Depends(current_user)):
         # Выход везде: старые токены с прежней эпохой больше не действуют.
         if user is not None:
-            user["epoch"] = user.get("epoch", 0) + 1
-            repo.s.put_json(f"users/{user['id']}.json", user)
+            repo.update_user(user, epoch=user.get("epoch", 0) + 1)
         return {"ok": True}
 
     @app.get("/api/me")
@@ -273,65 +301,57 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
 
     @app.patch("/api/me")
     async def update_me(request: Request, user=Depends(require_user)):
-        body = await request.json()
-        old_handle = user["handle"]
-        password_changed = False
+        body = await read_json(request)
+        changes = {}
         if "displayName" in body:
             display = str(body["displayName"]).strip()
             if not 1 <= len(display) <= 60:
                 raise HTTPException(400, "the name must be 1–60 characters")
-            user["display_name"] = display
+            changes["display_name"] = display
         if "bio" in body:
             bio = str(body["bio"]).strip()
             if len(bio) > 500:
                 raise HTTPException(400, "the description is longer than 500 characters")
-            user["bio"] = bio
+            changes["bio"] = bio
         if "handle" in body:
             handle = str(body["handle"]).strip().lower()
-            if not HANDLE.match(handle) or handle in RESERVED:
+            if not HANDLE.fullmatch(handle) or handle in RESERVED:
                 raise HTTPException(400, "the nickname must be 3–24 Latin letters, digits, _ or -")
-            if handle != old_handle and repo.handle_taken(handle):
+            if handle != user["handle"] and repo.handle_taken(handle):
                 raise HTTPException(409, "this nickname is taken")
-            user["handle"] = handle
+            changes["handle"] = handle
         if "password" in body:
             if not check_password(str(body.get("currentPassword", "")), user["password"]):
                 raise HTTPException(403, "the current password is wrong")
             password = str(body["password"])
             if len(password) < 10:
                 raise HTTPException(400, "the password must be at least 10 characters")
-            user["password"] = hash_password(password)
-            user["epoch"] = user.get("epoch", 0) + 1
-            password_changed = True
-        repo.save_user(user, old_handle)
-        return signed_in(user) if password_changed else profile(user, private=True)
+            changes.update(password=hash_password(password), epoch=user.get("epoch", 0) + 1)
+        user = repo.update_user(user, **changes)
+        return signed_in(user) if "password" in changes else profile(user, private=True)
 
     @app.post("/api/me/avatar")
     async def upload_avatar(request: Request, file: UploadFile = File(...), user=Depends(require_user)):
         limit(request, "avatar", 20, 3600)
         raw = await read_upload(file, config.max_image, "the photo")
-        try:
-            png = checks.reencode_image(raw, 256, square=True)
-        except checks.CheckError as e:
-            raise HTTPException(400, str(e))
+        png = await check(checks.reencode_image, raw, 256, True)
         name = f"{user['id']}-{secrets.token_hex(6)}.png"
+        repo.update_user(user, avatar=name)
         store.put(f"media/avatars/{name}", png, "image/png")
         if user.get("avatar"):
             store.delete(f"media/avatars/{user['avatar']}")
-        user["avatar"] = name
-        repo.save_user(user)
         return {"avatar": media_url("avatars", name)}
 
     @app.delete("/api/me/avatar")
     def delete_avatar(user=Depends(require_user)):
+        repo.update_user(user, avatar="")
         if user.get("avatar"):
             store.delete(f"media/avatars/{user['avatar']}")
-        user["avatar"] = ""
-        repo.save_user(user)
         return {"avatar": ""}
 
     @app.get("/api/users/{handle}")
     def user_page(handle: str, response: Response, viewer=Depends(current_user)):
-        user = repo.user_by_handle(handle.lower()) if HANDLE.match(handle.lower()) else None
+        user = repo.user_by_handle(handle.lower()) if HANDLE.fullmatch(handle.lower()) else None
         if user is None or user.get("banned"):
             raise HTTPException(404, "no such user")
         own = viewer is not None and viewer["id"] == user["id"]
@@ -343,7 +363,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
 
     @app.get("/media/{folder}/{name}")
     def media(folder: str, name: str):
-        if folder not in ("avatars", "previews") or not MEDIA_NAME.match(name):
+        if folder not in ("avatars", "previews") or not MEDIA_NAME.fullmatch(name):
             raise HTTPException(404, "not found")
         data = store.get(f"media/{folder}/{name}")
         if data is None:
@@ -377,6 +397,13 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
             raise HTTPException(404, "not found")
         return item
 
+    def may_see(item, viewer) -> bool:
+        """Одобренное видят все, пока автор не заблокирован; остальное — автор и модераторы."""
+        if viewer is not None and (viewer["id"] == item["owner_id"] or is_moderator(viewer)):
+            return True
+        owner = repo.user(item["owner_id"])
+        return repo.approved(item) is not None and owner is not None and not owner.get("banned")
+
     def file_response(item, version) -> Response:
         data = store.get(version["file"])
         if data is None:
@@ -395,7 +422,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     @app.get("/api/items/{item_id}/download")
     def download(item_id: str, version: int | None = None, viewer=Depends(current_user)):
         item = repo.item(item_id)
-        if item is None:
+        if item is None or not may_see(item, viewer):
             raise HTTPException(404, "not found")
         privileged = viewer is not None and (viewer["id"] == item["owner_id"] or is_moderator(viewer))
         if version is not None and privileged:
@@ -409,8 +436,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     @app.get("/api/items/{kind}/{slug}")
     def item_page(kind: str, slug: str, response: Response, viewer=Depends(current_user)):
         item = find_item(kind, slug)
-        privileged = viewer is not None and (viewer["id"] == item["owner_id"] or is_moderator(viewer))
-        if repo.approved(item) is None and not privileged:
+        if not may_see(item, viewer):
             raise HTTPException(404, "not found")
         data = item_view(item, viewer)
         data["disclaimer"] = DISCLAIMER
@@ -420,57 +446,54 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
 
     # Загрузка
 
-    async def add_version(request, item, upload, accept_terms) -> dict:
+    async def check_upload(request, kind: str, owner_id: str, upload, accept_terms) -> tuple:
         if accept_terms not in ("true", "1", "on", "yes"):
             raise HTTPException(400, "you have to accept the terms")
-        if not verified(repo.user(item["owner_id"]) or {}):
+        if not verified(repo.user(owner_id) or {}):
             raise HTTPException(403, "confirm your email first")
         limit(request, "upload", 20, 3600)
-        if item["kind"] == "extension":
+        if kind == "extension":
             raw = await read_upload(upload, config.max_extension, "the archive")
-            try:
-                meta, report = checks.check_extension(raw, config.clamav)
-            except checks.CheckError as e:
-                raise HTTPException(400, str(e))
-            if item.get("uuid") and meta["uuid"] != item["uuid"]:
-                raise HTTPException(400, f"the uuid must stay {item['uuid']}")
-            owner_of_uuid = repo.uuid_owner(meta["uuid"])
-            if owner_of_uuid and owner_of_uuid != item.get("id"):
-                raise HTTPException(409, "an extension with this uuid is already published by someone else")
-            suffix = ".zip"
-        else:
-            raw = await read_upload(upload, config.max_theme, "the theme file")
-            try:
-                meta, report = checks.check_theme(raw, config.clamav)
-            except checks.CheckError as e:
-                raise HTTPException(400, str(e))
-            suffix = ".json"
+            return raw, *await check(checks.check_extension, raw, config.clamav)
+        raw = await read_upload(upload, config.max_theme, "the theme file")
+        return raw, *await check(checks.check_theme, raw, config.clamav)
+
+    def check_uuid(item, uuid: str) -> None:
+        if item.get("uuid") and uuid != item["uuid"]:
+            raise HTTPException(400, f"the uuid must stay {item['uuid']}")
+        if repo.uuid_owner(uuid) not in (None, item.get("id")):
+            raise HTTPException(409, "an extension with this uuid is already published by someone else")
+
+    def add_version(item, raw: bytes, meta: dict, report: dict) -> dict:
+        extension = item["kind"] == "extension"
+        if extension:
+            check_uuid(item, meta["uuid"])
+            item["uuid"] = meta["uuid"]
         number = max((v["number"] for v in item["versions"]), default=0) + 1
-        path = f"files/{item['id']}/{number}-{secrets.token_hex(6)}{suffix}"
-        store.put(path, raw, "application/zip" if suffix == ".zip" else "application/json")
+        path = f"files/{item['id']}/{number}-{secrets.token_hex(6)}{'.zip' if extension else '.json'}"
+        store.put(path, raw, "application/zip" if extension else "application/json")
+        report["errors"] = report["errors"][:50]
         status = "rejected" if report["errors"] else "pending"
         note = ("Automatic check: " + "; ".join(report["errors"]))[:900] if report["errors"] else ""
         version = {"number": number, "file": path, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
                    "meta": meta, "report": report, "status": status, "note": note, "reviewer": None,
                    "terms_at": now(), "created_at": now(), "reviewed_at": now() if status == "rejected" else None}
         item["versions"].append(version)
-        if item["kind"] == "extension" and not item.get("uuid"):
-            item["uuid"] = meta["uuid"]
         return version
 
-    async def save_preview(item: dict, upload: UploadFile | None) -> None:
+    async def read_preview(upload: UploadFile | None) -> bytes | None:
         if upload is None or not upload.filename:
-            return
-        raw = await read_upload(upload, config.max_image, "the picture")
-        try:
-            png = checks.reencode_image(raw, 1280)
-        except checks.CheckError as e:
-            raise HTTPException(400, str(e))
+            return None
+        return await check(checks.reencode_image, await read_upload(upload, config.max_image, "the picture"), 1280)
+
+    def put_preview(item: dict, png: bytes) -> str:
         name = f"{item['id']}-{secrets.token_hex(6)}.png"
         store.put(f"media/previews/{name}", png, "image/png")
-        if item.get("preview"):
-            store.delete(f"media/previews/{item['preview']}")
-        item["preview"] = name
+        return name
+
+    def drop_preview(name: str | None) -> None:
+        if name:
+            store.delete(f"media/previews/{name}")
 
     def clean_text(value: str, maximum: int, what: str, required: bool = False) -> str:
         value = (value or "").strip()
@@ -499,28 +522,19 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
                 "license": clean_text(license, 60, "the license"), "homepage": clean_url(homepage),
                 "preview": "", "uuid": "", "versions": [], "created_at": now(), "updated_at": now()}
         # Сначала проверить файл и картинку, потом что-то записывать.
-        item["id"] = "new"
-        version = await add_version(request, item, file, accept_terms)
+        checked = await check_upload(request, kind, user["id"], file, accept_terms)
+        picture = await read_preview(preview)
+        if kind == "extension":
+            check_uuid(item, checked[1]["uuid"])
         base = slugify(item["name"])
         slug, n = base, 2
         while repo.slug_taken(kind, slug):
             slug, n = f"{base}-{n}", n + 1
         item["slug"] = slug
-        versions, item["versions"] = item["versions"], []
-        item.pop("id")
         item = repo.create_item(item)
-        # Файл лежал под временным именем — переложить к работе.
-        for v in versions:
-            data = store.get(v["file"])
-            store.delete(v["file"])
-            v["file"] = v["file"].replace("files/new/", f"files/{item['id']}/", 1)
-            store.put(v["file"], data)
-        item["versions"] = versions
-        try:
-            await save_preview(item, preview)
-        except HTTPException:
-            repo.delete_item(item)
-            raise
+        version = add_version(item, *checked)
+        if picture:
+            item["preview"] = put_preview(item, picture)
         repo.save_item(item)
         return {"item": item_view(item, user), "version": {k: v for k, v in version.items() if k != "file"}}
 
@@ -534,7 +548,9 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     async def new_version(request: Request, item_id: str, accept_terms: str = Form(""),
                           file: UploadFile = File(...), user=Depends(require_user)):
         item = own_item(item_id, user)
-        version = await add_version(request, item, file, accept_terms)
+        checked = await check_upload(request, item["kind"], item["owner_id"], file, accept_terms)
+        item = own_item(item_id, user)  # пока файл проверялся, работу могли изменить
+        version = add_version(item, *checked)
         repo.save_item(item)
         return {k: v for k, v in version.items() if k != "file"}
 
@@ -542,18 +558,32 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     async def edit_item(item_id: str, name: str = Form(None), summary: str = Form(None),
                         description: str = Form(None), homepage: str = Form(None), license: str = Form(None),
                         preview: UploadFile | None = File(None), user=Depends(require_user)):
-        item = own_item(item_id, user)
+        changes = {}
         if name is not None:
-            item["name"] = clean_text(name, 60, "the name", True)
+            changes["name"] = clean_text(name, 60, "the name", True)
         if summary is not None:
-            item["summary"] = clean_text(summary, 140, "the short description", True)
+            changes["summary"] = clean_text(summary, 140, "the short description", True)
         if description is not None:
-            item["description"] = clean_text(description, 5000, "the description")
+            changes["description"] = clean_text(description, 5000, "the description")
         if homepage is not None:
-            item["homepage"] = clean_url(homepage)
+            changes["homepage"] = clean_url(homepage)
         if license is not None:
-            item["license"] = clean_text(license, 60, "the license")
-        await save_preview(item, preview)
+            changes["license"] = clean_text(license, 60, "the license")
+        own_item(item_id, user)
+        picture = await read_preview(preview)
+        item = own_item(item_id, user)
+        if picture:
+            changes["preview"] = put_preview(item, picture)
+        # Карточку одобренной работы видят все, поэтому её правки тоже ждут модератора.
+        if repo.approved(item) and not is_moderator(user):
+            draft = item.get("draft") or {}
+            if picture:
+                drop_preview(draft.get("preview"))
+            item["draft"] = {**draft, **changes, "created_at": now()}
+        else:
+            if picture:
+                drop_preview(item.get("preview"))
+            item.update(changes)
         repo.save_item(item)
         return item_view(item, user)
 
@@ -570,11 +600,37 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
 
     # Модерация
 
+    def draft_view(item, user) -> dict:
+        """Карточка с правками автора; что изменилось — в отчёте."""
+        draft = {k: v for k, v in item["draft"].items() if k != "created_at"}
+        was = [{"file": k, "line": 0, "what": "changed by the author, was", "code": str(item.get(k) or "—")[:200]}
+               for k in draft]
+        return {**item_view({**item, **draft}, user), "pending": {
+            "id": f"{item['id']}-0", "number": 0, "status": "pending", "note": "", "meta": {},
+            "report": {"kind": item["kind"], "warnings": was, "errors": [], "files": 0},
+            "sha256": "", "size": 0, "created": item["draft"]["created_at"], "reviewed": None}}
+
+    def review_draft(item_id: str, approve: bool) -> dict:
+        item = repo.item(item_id)
+        draft = (item or {}).pop("draft", None)
+        if not draft:
+            raise HTTPException(404, "not found")
+        draft.pop("created_at")
+        if "preview" in draft:
+            drop_preview(item.get("preview") if approve else draft["preview"])
+        if approve:
+            item.update(draft)
+        repo.save_item(item)
+        return {"status": "approved" if approve else "rejected"}
+
     @app.get("/api/mod/queue")
     def queue(user=Depends(require_moderator)):
         result = []
         for pending in repo.queue():
             item = repo.item(pending["item"])
+            if pending["number"] == 0 and item and item.get("draft"):
+                result.append(draft_view(item, user))
+                continue
             v = next((v for v in (item or {}).get("versions", []) if v["number"] == pending["number"]), None)
             if v is None or v["status"] != "pending":
                 continue
@@ -595,13 +651,17 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     async def review(request: Request, version_id: str, decision: str, user=Depends(require_moderator)):
         if decision not in ("approve", "reject"):
             raise HTTPException(404, "not found")
-        body = await request.json()
+        body = await read_json(request)
         note = str(body.get("note", "")).strip()[:1000]
+        if version_id.endswith("-0"):
+            return review_draft(version_id[:-2], decision == "approve")
         item, v = find_version(version_id)
         if decision == "reject" and not note:
             raise HTTPException(400, "tell the author why")
         if decision == "approve" and v.get("report", {}).get("errors"):
             raise HTTPException(400, "this version failed the automatic check")
+        if decision == "approve" and item["kind"] == "extension":
+            check_uuid(item, v["meta"]["uuid"])
         v.update(status="approved" if decision == "approve" else "rejected", note=note, reviewer=user["id"],
                  reviewed_at=now())
         repo.save_item(item)
@@ -609,16 +669,15 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
 
     @app.post("/api/mod/users/{handle}/ban")
     async def ban(handle: str, request: Request, user=Depends(require_moderator)):
-        body = await request.json()
+        body = await read_json(request)
         target = repo.user_by_handle(handle.lower())
         if target is None:
             raise HTTPException(404, "no such user")
         if is_moderator(target):
             raise HTTPException(400, "moderators cannot be blocked here")
-        target["banned"] = bool(body.get("banned", True))
-        target["epoch"] = target.get("epoch", 0) + 1
-        repo.save_user(target)
-        return {"banned": target["banned"]}
+        banned = bool(body.get("banned", True))
+        repo.ban(target["id"], banned)
+        return {"banned": banned}
 
     # Антивирус из GitHub Actions
     # На Vercel ClamAV не запустить, поэтому его запускает workflow
@@ -654,7 +713,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
     @app.post("/api/scan/{version_id}")
     async def scan_result(version_id: str, request: Request):
         require_scanner(request)
-        body = await request.json()
+        body = await read_json(request)
         result = str(body.get("antivirus", ""))[:300]
         if result != "clean" and not result.startswith("infected"):
             raise HTTPException(400, "antivirus must be clean or infected: …")
@@ -666,7 +725,7 @@ def create_app(config: Config | None = None, storage: Storage | None = None) -> 
         repo.save_item(item)
         return {"status": v["status"]}
 
-    cloudai.register(app, config, repo, require_user, verified, limiter)
+    cloudai.register(app, config, repo, require_user, verified, limiter, read_json)
     return app
 
 

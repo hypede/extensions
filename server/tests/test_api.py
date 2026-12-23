@@ -19,7 +19,7 @@ H = {"X-HypeDE": "1"}
 def make_client(tmp_path):
     # Один и тот же ключ подписи и каталог данных — как одно развёртывание,
     # к которому ходят разные браузеры.
-    config = Config(data=tmp_path, origins=["https://extensions.hypede.xyz"], moderators=["boss"],
+    config = Config(data=tmp_path, origins=["https://extensions.hypede.xyz"], moderators=[],
                     public_url="http://testserver", clamav="", secret="test-secret", scan_token="scan-secret")
 
     def make():
@@ -39,6 +39,14 @@ def register(client, handle, email=None, password="correct horse battery"):
         "displayName": handle.title()})
     assert r.status_code == 200, r.text
     return sign_in(client, r.json())
+
+
+def moderator(make_client, handle="boss"):
+    client = make_client()
+    register(client, handle)
+    repo = client.app.state.repo
+    repo.save_user({**repo.user_by_handle(handle), "role": "moderator"})
+    return client
 
 
 def extension_zip(uuid="clock@example.org", extra=None, shell=("50", "51")):
@@ -144,9 +152,8 @@ def test_extension_review_flow(make_client):
     # Обычный пользователь не модератор.
     assert author.get("/api/mod/queue").status_code == 403
 
-    boss = make_client()
-    me = register(boss, "boss")
-    assert me["moderator"] is True
+    boss = moderator(make_client)
+    assert boss.get("/api/me").json()["moderator"] is True
     queue = boss.get("/api/mod/queue").json()["queue"]
     assert len(queue) == 1
     version_id = queue[0]["pending"]["id"]
@@ -259,8 +266,7 @@ def test_profile_change_updates_catalog(make_client):
     author = make_client()
     register(author, "painter")
     item = upload(author, "theme", theme_json(), name="Sky").json()["item"]
-    boss = make_client()
-    register(boss, "boss")
+    boss = moderator(make_client)
     boss.post(f"/api/mod/versions/{item['id']}-1/approve", headers=H, json={})
     author.patch("/api/me", headers=H, json={"displayName": "Painter Pro", "handle": "painter_pro"})
     card = make_client().get("/api/items?kind=theme").json()["items"][0]
