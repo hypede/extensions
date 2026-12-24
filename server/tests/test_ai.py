@@ -1,8 +1,9 @@
-"""Тесты облачного помощника: NVIDIA NIM подменяется заглушкой."""
+"""Тесты облачного помощника: monorouter.xyz подменяется заглушкой."""
 
 import base64
 import io
 import json
+from urllib.error import HTTPError
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,7 +34,7 @@ class Upstream:
 def make_ai(tmp_path):
     def make(**limits):
         config = Config(data=tmp_path, origins=[], moderators=[], public_url="http://testserver", clamav="",
-                        secret="test-secret", ai_key="nvapi-test", ai_limits={**AI_LIMITS, **limits})
+                        secret="test-secret", ai_key="mr-test", ai_limits={**AI_LIMITS, **limits})
         return TestClient(create_app(config))
     return make
 
@@ -55,8 +56,9 @@ def test_chat_streams_and_counts(make_ai, monkeypatch):
     assert [e["delta"] for e in out if "delta" in e] == ["При", "вет"]
     assert out[-1]["done"] and out[-1]["usage"] == {"messages": 1, "inputChars": 6, "outputTokens": 7}
     url, headers, body = upstream.calls[0]
-    assert url.endswith("/chat/completions") and headers["Authorization"] == "Bearer nvapi-test"
+    assert url == "https://monorouter.xyz/v1/chat/completions" and headers["Authorization"] == "Bearer mr-test"
     assert body["messages"][0]["role"] == "system" and body["max_tokens"] == AI_LIMITS["outputTokens"]
+    assert body["model"] == "deepseek-flash" and body["reasoning_effort"] == "none"
     used = client.get("/api/ai/limits").json()
     assert used["available"] and used["used"]["messages"] == 1 and used["limits"]["messagesPerDay"] == 50
 
@@ -83,12 +85,24 @@ def test_context_is_trimmed(make_ai, monkeypatch):
     assert [m["content"] for m in upstream.calls[0][2]["messages"][1:]] == ["b" * 20, "вопрос"]
 
 
-def test_failure_refunds_message(make_ai, monkeypatch):
-    Upstream(monkeypatch, fail=OSError("down"))
+@pytest.mark.parametrize("fail, code, calls", [
+    (OSError("down"), "model", 1), (HTTPError("", 429, "", {}, None), "overloaded", 1),
+    (HTTPError("", 503, "", {}, None), "overloaded", 1), (HTTPError("", 400, "", {}, None), "model", 2)])
+def test_failure_refunds_message(make_ai, monkeypatch, fail, code, calls):
+    upstream = Upstream(monkeypatch, fail=fail)
     client = make_ai()
     register(client, "dave")
-    assert "error" in events(ask(client))[-1]
+    assert events(ask(client))[-1]["code"] == code
     assert client.get("/api/ai/limits").json()["used"]["messages"] == 0
+    assert ["reasoning_effort" in body for *_, body in upstream.calls] == [True, False][:calls]
+
+
+def test_error_inside_the_stream(make_ai, monkeypatch):
+    client = make_ai()
+    register(client, "grace")
+    monkeypatch.setattr(cloudai.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(
+        b'data: {"error": {"code": "upstream_error"}}\n\ndata:[DONE]\n\n'))
+    assert events(ask(client)) == [{"error": "the model did not answer (ValueError)", "code": "model"}]
 
 
 def test_without_key(make_client):

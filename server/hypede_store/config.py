@@ -15,9 +15,9 @@ HYPEDE_MAIL_CF_ACCOUNT   ID аккаунта Cloudflare для писем (Email
 HYPEDE_MAIL_CF_TOKEN     токен Cloudflare с правом Email Sending; без него почта не подтверждается
 HYPEDE_MAIL_FROM         отправитель (HypeDE <no-reply@hypede.xyz>; для Cloudflare — no-reply@register.hypede.xyz)
 HYPEDE_STORE_SITE        адрес сайта каталога, куда ведёт ссылка из письма
-NVIDIA_API_KEY           ключ NVIDIA NIM для облачного помощника; без него /api/ai/chat отвечает 503
-HYPEDE_AI_URL            адрес API, совместимого с OpenAI (https://integrate.api.nvidia.com/v1)
-HYPEDE_AI_MODEL          модель (deepseek-ai/deepseek-v4-flash)
+MONOROUTER_API_KEY       ключ monorouter.xyz для облачного помощника; без него /api/ai/chat отвечает 503
+HYPEDE_AI_URL            адрес API, совместимого с OpenAI (https://monorouter.xyz/v1)
+HYPEDE_AI_MODEL          модель (deepseek-flash)
 HYPEDE_AI_<ЛИМИТ>        лимиты помощника, например HYPEDE_AI_MESSAGES_PER_DAY=50 (см. AI_LIMITS)
 """
 
@@ -63,10 +63,10 @@ class Config:
     mail_from: str = field(default_factory=lambda: os.environ.get("HYPEDE_MAIL_FROM", "HypeDE <no-reply@hypede.xyz>"))
     site_url: str = field(default_factory=lambda: os.environ.get(
         "HYPEDE_STORE_SITE", "https://extensions.hypede.xyz").rstrip("/"))
-    ai_key: str = field(default_factory=lambda: os.environ.get("NVIDIA_API_KEY", ""))
+    ai_key: str = field(default_factory=lambda: os.environ.get("MONOROUTER_API_KEY", ""))
     ai_url: str = field(default_factory=lambda: os.environ.get(
-        "HYPEDE_AI_URL", "https://integrate.api.nvidia.com/v1").rstrip("/"))
-    ai_model: str = field(default_factory=lambda: os.environ.get("HYPEDE_AI_MODEL", "deepseek-ai/deepseek-v4-flash"))
+        "HYPEDE_AI_URL", "https://monorouter.xyz/v1").rstrip("/"))
+    ai_model: str = field(default_factory=lambda: os.environ.get("HYPEDE_AI_MODEL", "deepseek-flash"))
     ai_limits: dict = field(default_factory=_ai_limits)
 
     # Пределы. На Vercel запрос и ответ функции — не больше 4,5 МБ, поэтому

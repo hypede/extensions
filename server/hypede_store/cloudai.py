@@ -1,15 +1,16 @@
-"""Облачный помощник HypeDE: чат через NVIDIA NIM с дневными лимитами.
+"""Облачный помощник HypeDE: чат через monorouter.xyz с дневными лимитами.
 
-Ключ NVIDIA лежит только на сервере (NVIDIA_API_KEY). Программа на
+Ключ monorouter лежит только на сервере (MONOROUTER_API_KEY). Программа на
 компьютере ходит сюда с токеном входа, а ответ приходит потоком SSE:
 data: {"delta": "..."} ... data: {"done": true, "usage": {...}} или
-data: {"error": "..."}. Счётчики — на день по UTC, в ai/usage/<день>/<id>.json;
-общий для всех — total.json.
+data: {"error": "...", "code": "overloaded" | "model"}. Счётчики — на день
+по UTC, в ai/usage/<день>/<id>.json; общий для всех — total.json.
 """
 
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import threading
 import time
@@ -28,6 +29,8 @@ SYSTEM = (
 )
 
 BUSY_SECONDS = 300
+# Необязательные поля запроса: счёт токенов и ответ без рассуждений
+EXTRAS = {"stream_options": {"include_usage": True}, "reasoning_effort": "none"}
 
 
 class _Answer(StreamingResponse):
@@ -87,11 +90,9 @@ def register(app, config, repo, require_user, verified, limiter, read_json) -> N
             messages.pop(0)
         return messages
 
-    def upstream(messages: list[dict], with_usage: bool = True):
+    def upstream(messages: list[dict], extras: dict = EXTRAS):
         body = {"model": config.ai_model, "messages": [{"role": "system", "content": SYSTEM}, *messages],
-                "max_tokens": lim["outputTokens"], "temperature": 0.6, "stream": True}
-        if with_usage:
-            body["stream_options"] = {"include_usage": True}
+                "max_tokens": lim["outputTokens"], "temperature": 0.6, "stream": True, **extras}
         request = urllib.request.Request(f"{config.ai_url}/chat/completions", data=json.dumps(body).encode(),
                                          method="POST", headers={
                                              "authorization": f"Bearer {config.ai_key}",
@@ -99,8 +100,8 @@ def register(app, config, repo, require_user, verified, limiter, read_json) -> N
         try:
             return urllib.request.urlopen(request, timeout=120)
         except urllib.error.HTTPError as e:
-            if e.code == 400 and with_usage:
-                return upstream(messages, False)
+            if e.code in (400, 422) and extras:
+                return upstream(messages, {})
             raise
 
     @app.get("/api/ai/limits")
@@ -140,28 +141,32 @@ def register(app, config, repo, require_user, verified, limiter, read_json) -> N
             raise
 
         def stream():
-            text, tokens, error = "", None, ""
+            text, tokens, error = "", None, None
             try:
                 with upstream(messages) as response:
                     for raw in response:
-                        line = raw.decode("utf-8", "replace").strip()
-                        if not line.startswith("data:") or line == "data: [DONE]":
+                        kind, _, data = raw.decode("utf-8", "replace").strip().partition(":")
+                        if kind != "data" or data.strip() == "[DONE]":
                             continue
-                        chunk = json.loads(line[5:])
+                        chunk = json.loads(data)
+                        if chunk.get("error"):
+                            raise ValueError("error in the stream")
                         tokens = (chunk.get("usage") or {}).get("completion_tokens", tokens)
                         delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
                         text += (delta.get("reasoning_content") or "") + (delta.get("content") or "")
                         if delta.get("content"):
                             yield f"data: {json.dumps({'delta': delta['content']})}\n\n"
-            except (OSError, ValueError) as e:
-                error = f"the model did not answer ({getattr(e, 'code', 0) or type(e).__name__})"
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                status = getattr(e, "code", 0)
+                error = {"error": f"the model did not answer ({status or type(e).__name__})",
+                         "code": "overloaded" if status in (429, 503) else "model"}
             finally:  # сюда же попадает закрытое посреди ответа соединение
                 refund = error and not text
                 used = spend(uid, day, **({"messages": -1, "inputChars": -asked} if refund
                                           else {"outputTokens": tokens or _estimate(text)}))
                 busy.pop(uid, None)
             if error:
-                yield f"data: {json.dumps({'error': error})}\n\n"
+                yield f"data: {json.dumps(error)}\n\n"
                 return
             left = {"messages": lim["messagesPerDay"] - used["messages"],
                     "outputTokens": max(0, lim["outputTokensPerDay"] - used["outputTokens"])}
